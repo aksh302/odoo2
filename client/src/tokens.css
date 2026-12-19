@@ -1,0 +1,61 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Single design-token source for light & dark themes (8px spacing rhythm, AA contrast). */
+:root {
+  --bg: #f6f7f4;
+  --surface: #ffffff;
+  --surface-muted: #f0f2ed;
+  --border: #d9dfd6;
+  --text: #14211a;
+  --text-muted: #4b5d52;
+  --brand: #0f3d2e;
+  --brand-fg: #ffffff;
+  --accent: #b86e06;
+  --danger: #b91c1c;
+  --success: #15803d;
+  --radius: 0.75rem;
+}
+
+.dark {
+  --bg: #0c1411;
+  --surface: #13201b;
+  --surface-muted: #1b2c25;
+  --border: #274036;
+  --text: #edf4f0;
+  --text-muted: #9eb3a8;
+  --brand: #269168;
+  --brand-fg: #ffffff;
+  --accent: #e09a2b;
+  --danger: #ef4444;
+  --success: #22c55e;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Plus Jakarta Sans", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.surface {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.surface-muted {
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.font-display {
+  font-family: "Fraunces", Georgia, serif;
+}
+
+.leaflet-container {
+  z-index: 1;
+  border-radius: 0.75rem;
+}

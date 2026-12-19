@@ -36,6 +36,42 @@
       "artifacts": [
         "JobAnchor"
       ]
+    },
+    "C:\\Users\\LENOVO\\Desktop\\odoo2\\chain\\contracts\\PassportRegistry.sol": {
+      "lastModificationDate": 1797671162144,
+      "contentHash": "5c2eb6cc78233203d84690a3458f9e8d",
+      "sourceName": "contracts/PassportRegistry.sol",
+      "solcConfig": {
+        "version": "0.8.24",
+        "settings": {
+          "evmVersion": "paris",
+          "optimizer": {
+            "enabled": false,
+            "runs": 200
+          },
+          "outputSelection": {
+            "*": {
+              "*": [
+                "abi",
+                "evm.bytecode",
+                "evm.deployedBytecode",
+                "evm.methodIdentifiers",
+                "metadata"
+              ],
+              "": [
+                "ast"
+              ]
+            }
+          }
+        }
+      },
+      "imports": [],
+      "versionPragmas": [
+        "^0.8.24"
+      ],
+      "artifacts": [
+        "PassportRegistry"
+      ]
     }
   }
 }

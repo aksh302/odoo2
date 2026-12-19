@@ -1,88 +1,103 @@
 # Dharti OS — Plain-English Demo Guide (`EXPLAIN.md`)
 
-Use this cheat sheet to walk judges through the 5 technical pillars in plain English.
+---
+
+## 1. Trust Layer (`server/src/modules/audit.js`)
+1. Every closed job turns its immutable facts (meters, acres, diesel, photo SHA-256, OTP flag, previous job hash) into sorted canonical JSON and hashes it with SHA-256.
+2. Each operator has their own `secp256k1` ECDSA keypair stored in Postgres; the private key is encrypted at rest with **AES-256-GCM** and decrypted only in memory when signing.
+3. Farmer OTP confirmation is bound to the exact job ID using **HMAC-SHA256**, so an OTP screenshot cannot be reused on a different bill.
+4. Every important event appends to `audit_log` with `prev_hash` linking to the row before it, and the app connects as `dharti_app` which has `UPDATE/DELETE/TRUNCATE` revoked on `audit_log`.
+5. `GET /verify/audit` walks the chain from row 1 forward; if anyone (even a DBA) changes one field, the page flashes **RED** with the exact broken row ID.
+
+**Likely Judge Questions:**
+- **Q: Why store private keys encrypted in Postgres instead of plaintext?**
+  A: Even if a database dump leaks, the AES-256-GCM blobs cannot sign jobs without `KEY_ENCRYPTION_MASTER_KEY` from the server environment.
+- **Q: What if someone compromises the Node API server and runs `DELETE FROM audit_log`?**
+  A: Postgres itself rejects the statement with error `42501` (permission denied) because `dharti_app` only holds `INSERT` and `SELECT`.
+- **Q: What if a superuser rewrites row 10 *and* recalculates rows 10..N?**
+  A: External anchors on `JobAnchor.sol` (individual hashes and daily Merkle roots) cannot be rewritten inside Postgres, so the mismatch is caught immediately.
 
 ---
 
-## 1. `api/app/trust.py` (Hash Chain & Signing)
-1. When a job closes, `trust.py` packs the immutable facts (meters, polygon, acres, diesel, photo SHA-256, OTP flag, timestamps) into sorted canonical JSON.
-2. It hashes that JSON with SHA-256 (`record_hash`) and signs it with the operator's `secp256k1` ECDSA key (`operator_sig`).
-3. Every major event — bookings, breakdowns, invoices, payments, **and ML decisions** — is appended to `audit_log` along with the previous row's hash (`prev_hash`).
-4. The API connects as `dharti_app`, a restricted Postgres role that can only `INSERT` and `SELECT` on `audit_log` (never `UPDATE`, `DELETE`, or `TRUNCATE`).
-5. `GET /verify/audit` walks every row from row 1 forward; if anyone (even a DBA) edits a single character, the hash chain breaks and turns the UI **RED** with the exact broken row ID.
+## 2. Scheduler (`server/src/modules/scheduler.js`)
+1. Pending bookings are served strictly in fair-queue order (`priority ASC, created_at ASC`), honouring farmer group agreed rates.
+2. For each booking, the scheduler checks operator skills and `unavailable_dates`, computes village-to-village travel minutes via Haversine GPS distance, and picks the closest free machine.
+3. It inserts directly into `assignments` inside Postgres; if another request grabs that slot simultaneously, Postgres returns error **`23P01`** and the loop cleanly tries the next machine/hour.
+4. Rainfall comes from Open-Meteo for Indore with a cached fallback and a manual **Simulate 100 mm Rain** button that releases `rain_hold` bookings and re-solves the queue.
+5. Marking a machine `broken` triggers an event that cancels upcoming slots, boosts displaced farmers to `priority = 50`, re-solves, and logs Hindi notifications.
 
 **Likely Judge Questions:**
-- **Q: Why do you need both a hash chain and ECDSA signatures?**
-  A: The signature proves *which operator* submitted the job; the hash chain proves *nobody altered the history later* — even in the database.
-- **Q: What stops a hacker who compromises the FastAPI server from deleting `audit_log`?**
-  A: The API uses the `dharti_app` DB role, which has `UPDATE/DELETE/TRUNCATE` revoked on `audit_log`, so Postgres itself refuses the query.
-- **Q: Wait — if a superuser edits row 5 *and* recomputes rows 5..N, wouldn't the local chain look valid?**
-  A: Yes — that is exactly why job hashes are also anchored externally on `JobAnchor.sol`. Rewriting Postgres cannot rewrite the blockchain timestamp.
+- **Q: How do you prove no farmer jumps the queue?**
+  A: The fair queue endpoint sorts strictly by `priority` then `created_at` and is visible publicly to farmers and staff alike.
+- **Q: Why Haversine instead of a paid routing API?**
+  A: Zero cost, works offline, and accurate enough for rural tractor speeds (~22 km/h) around Indore.
+- **Q: What happens when two staff members click "Run Scheduler" at the exact same moment?**
+  A: Both race into Postgres, and the GiST exclusion constraint rejects the loser with `23P01`; our scheduler catches it and tries the next machine.
 
 ---
 
-## 2. `api/app/scheduler.py` (Fair Queue & Re-Solve)
-1. Farmers are served strictly oldest-first (`priority ASC, created_at ASC`) so small farmers cannot be bumped by larger ones.
-2. Group rates (e.g., Sanwer Soyabean Sangh at Rs 900/hr) are automatically honoured when picking the booking rate.
-3. For each booking, the scheduler estimates travel time directly from village GPS coordinates (Haversine formula — no giant matrix table), checks operator skills and `unavailable_dates`, and picks the closest free machine/operator slot.
-4. On `/rain-event`, harvest/sowing jobs get `rain_hold`, dates shift forward, existing scheduled slots are cancelled, and the queue re-solves cleanly.
-5. When a machine is marked `broken`, displaced farmers get boosted to `priority = 50`, the queue re-solves onto healthy machines, and affected farmers receive mock SMS updates.
+## 3. PostgreSQL `EXCLUDE USING gist` Constraint (`001_init.sql`)
+1. Every assignment stores a half-open Postgres time range `tstzrange` (`slot`, e.g. `[08:00, 10:30)`).
+2. The `btree_gist` extension allows GiST to combine UUID equality (`=`) with time-range overlap (`&&`).
+3. Two constraints live on `assignments`: `ex_machine_no_overlap` and `ex_operator_no_overlap`, active whenever `status <> 'cancelled'`.
+4. Back-to-back jobs (`08:00–10:00` and `10:00–12:00`) are allowed automatically because the range is half-open `[)`.
+5. Double-booking is physically impossible inside Postgres — even if someone bypasses JavaScript completely (verified by our `node:test` suite).
 
 **Likely Judge Questions:**
-- **Q: Why greedy scheduling instead of OR-Tools/AI optimisation?**
-  A: For 17 machines and 40 villages, greedy is instant, deterministic, and easy to explain to farmers ("you waited longest, so you're next"). OR-Tools can plug into `_find_slot()` later without changing any DB schema.
-- **Q: What if two staff members press "Run Scheduler" at the exact same millisecond?**
-  A: Both race into Postgres, and the GiST exclusion constraint rejects the second overlapping insert (`IntegrityError`). Our code catches it inside a savepoint and moves to the next free slot.
-- **Q: Why compute travel time with Haversine instead of Google Maps API?**
-  A: Zero cost, works offline, and accurate enough for rural tractor speeds (~22 km/h) across Indore villages.
+- **Q: Why not just check for overlaps in JavaScript before inserting?**
+  A: JS checks suffer from race conditions between `SELECT` and `INSERT`. Moving the rule into Postgres makes it atomic.
+- **Q: Does freeing a broken machine require deleting history?**
+  A: No — cancelling sets `status = 'cancelled'`, which excludes the row from the partial constraint while preserving full audit history.
+- **Q: Does `btree_gist` require PostGIS or Docker?**
+  A: No — `btree_gist` ships built-in with standard PostgreSQL 16 on Windows.
 
 ---
 
-## 3. PostgreSQL `EXCLUDE USING gist` Constraint (`api/app/models.py`)
-1. Every assignment stores a PostgreSQL `tstzrange` (`slot`, e.g., `[08:00, 10:30)`).
-2. With the `btree_gist` extension enabled, `assignments` declares two `EXCLUDE USING gist` constraints: one on `(machine_id, slot)` and one on `(operator_id, slot)`.
-3. They apply to all rows where `status <> 'cancelled'`, so rain-shifted or broken-machine cancellations free up the slot automatically.
-4. This rule lives *inside the database engine itself*, not just in Python `if` statements.
-5. That means double-booking a tractor or operator is mathematically impossible — even under concurrent requests or direct SQL scripts.
+## 4. Postgres Event Worker (`server/src/worker.js`)
+1. Instead of adding Redis or Kafka, Dharti OS uses a Postgres `events` outbox table plus an in-process `EventEmitter`.
+2. Domain routes simply call `emitEvent(topic, payload)` inside the same database ecosystem (`booking.created`, `rain.detected`, `machine.broken`, `job.closed`, `invoice.paid`, `tool.returned`).
+3. `server/src/worker.js` polls pending rows every 1.5 seconds, tracks `attempts`, retries up to 3 times on failure, and marks rows `done` or `failed`.
+4. Consumers handle Hindi WhatsApp/SMS notifications, 0%-GST invoice generation, optional on-chain anchoring, Farm Credit Passport tier refreshes, and post-harvest straw-reaper offers.
+5. Zero external broker dependencies means any judge can run the entire platform locally on one laptop.
 
 **Likely Judge Questions:**
-- **Q: Why not just check for overlaps in Python before inserting?**
-  A: Application checks have a race condition (TOCTOU) between the `SELECT` and the `INSERT`. Postgres `EXCLUDE USING gist` is atomic and race-free.
-- **Q: Why did you keep `btree_gist` after removing PostGIS?**
-  A: `btree_gist` is a tiny built-in Postgres extension that only lets GiST index a UUID (`=`) alongside a time range (`&&`). You don't need PostGIS at all for that.
-- **Q: Do back-to-back jobs (08:00–10:00 and 10:00–12:00) conflict?**
-  A: No! We store half-open ranges `[start, end)`, so a job ending at 10:00 never overlaps one starting at 10:00.
+- **Q: What happens if the worker crashes mid-job?**
+  A: The row stays persisted in Postgres `events` and is automatically retried on restart (up to 3 attempts with `last_error` logged).
+- **Q: How does this scale past a single Indore hub?**
+  A: Swap the poller inside `worker.js` for Redis Streams / BullMQ later without changing a single route handler.
+- **Q: Why keep notifications in a table instead of calling WhatsApp directly?**
+  A: Storing them makes every Hindi message auditable in the chat-bubble log UI and keeps the hackathon demo fast and zero-cost.
 
 ---
 
-## 4. `chain/contracts/JobAnchor.sol` (Minimal On-Chain Registry)
-1. `JobAnchor.sol` is a 24-line Solidity contract that stores only a mapping: `bytes32 recordHash => uint256 timestamp`.
-2. **Zero PII, zero names, zero GPS polygons, zero photos** ever touch the blockchain — only the 32-byte SHA-256 fingerprint.
-3. `anchor(bytes32)` rejects empty or duplicate hashes, stamps `block.timestamp`, and emits `JobAnchored`.
-4. `verify(bytes32)` is a free read-only call returning `(exists, timestamp)` so anyone can confirm a receipt matches what was committed.
-5. Locally it runs on Hardhat (`http://127.0.0.1:8545`); switching to Polygon Amoy is just updating `.env` with an RPC URL and contract address.
+## 5. `JobAnchor.sol` & `PassportRegistry.sol` (`chain/contracts/`)
+1. `JobAnchor.sol` maps `bytes32 recordHash => uint256 timestamp`, emits `JobAnchored`, and rejects empty or duplicate hashes.
+2. `PassportRegistry.sol` manages authorised agri-hub issuers (`onlyIssuer`), anchors signed Farm Credit Passport hashes, and supports `revoke(bytes32)`.
+3. **Only 32-byte SHA-256 hashes ever touch the chain** — zero farmer names, zero phone numbers, zero GPS polygons, zero photos.
+4. `server/src/modules/chain-client.js` uses `ethers` v6 plus `merkletreejs` to optionally batch daily job + ML decision hashes into one Merkle root.
+5. When `CHAIN_ENABLED=false`, the whole app keeps working seamlessly and displays `"not anchored"` instead of failing.
 
 **Likely Judge Questions:**
-- **Q: Doesn't putting farm data on a public blockchain violate farmer privacy?**
-  A: Nothing readable goes on-chain — only an irreversible SHA-256 hash. Even if someone inspects the contract, they only see random 32-byte hex strings.
-- **Q: Isn't anchoring every single job expensive on mainnet?**
-  A: On Polygon Amoy/PoS it's fractions of a cent, and in production we would batch all daily hashes into a single Merkle root anchored once per night (one transaction per day).
-- **Q: What happens if the farmer's area is offline or the RPC node is down?**
-  A: Job closing still succeeds locally with the DB hash chain and secp256k1 signature; `chain.status` reports `chain_disabled_or_unreachable` so the anchor can be retried later.
+- **Q: Why batch daily Merkle roots instead of anchoring every job individually?**
+  A: One transaction per day slashes Polygon gas fees by >95% while keeping every single job mathematically provable via Merkle proof.
+- **Q: Does storing passport hashes on a public chain violate privacy?**
+  A: No — banks only receive farmer details off-chain after checking the farmer's explicit `consent` flag; the chain stores irreversible random-looking hashes only.
+- **Q: What happens if Polygon Amoy RPC is slow during harvest?**
+  A: Job close completes instantly with local SHA-256 + secp256k1 signatures, and the background worker retries anchoring later.
 
 ---
 
-## 5. `api/app/ml.py` (Anomaly Detection & Rain Forecast)
-1. `ml.py` is fully self-contained: it generates seeded synthetic Indore farm jobs (with injected diesel/meter/acreage fraud) and trains both models in memory on first call.
-2. **Job anomaly**: `IsolationForest` inspects `(hours, acres, diesel_litres, meter_delta)` and flags suspicious closes before payout.
-3. Instead of returning a cryptic score alone, `_explain_anomaly()` outputs a plain-English reason like `"diesel 3.1x expected for this acreage"` so staff know exactly what to verify.
-4. **Rain demand forecast**: `GradientBoostingRegressor` takes `(rainfall_mm, week, crop)` and predicts expected bookings to power the **Rain Event** button.
-5. Every ML prediction is logged directly into `audit_log` with an `inputs_hash` — so AI flags are tamper-evident too.
+## 6. FastAPI ML Service & Fallback (`ml/app.py` + `server/src/modules/ml-client.js`)
+1. `ml/train.py` generates seeded synthetic Indore farm jobs (with injected diesel/meter fraud) and trains an `IsolationForest` + a `GradientBoostingRegressor` saved via `joblib`.
+2. `POST /predict/anomaly` inspects `(hours, acres, diesel_litres, meter_delta)` and returns both a flag and a plain-English reason like `"diesel 3.1x expected for this acreage"`.
+3. `POST /predict/demand` predicts expected bookings from `(rainfall_mm, week, crop)` to power the demand forecast chart beside the fair queue.
+4. Node's `ml-client.js` calls FastAPI with a strict **2-second timeout**; if the ML service is down or slow, it falls back seamlessly to a 2x fleet-average SQL rule.
+5. Every ML decision — live or fallback — is logged to `ml_decisions` with its `inputs_hash` and `model_version`, and included in the daily Merkle root.
 
 **Likely Judge Questions:**
-- **Q: Why synthetic data instead of a real dataset?**
-  A: For a 24-hour hackathon MVP without historical Dharti logs, seeded synthetic data encoded with realistic Indore ratios (~3.8 L diesel/acre, ~0.75 hr/acre) gives a reproducible baseline that swaps cleanly to real DB exports later.
-- **Q: Why `IsolationForest` instead of a supervised classifier?**
-  A: In real fleets you have lots of normal jobs and very few confirmed fraud labels. Unsupervised anomaly detection catches *new* fraud patterns automatically.
-- **Q: Can an ML flag falsely block a farmer's work?**
-  A: Never — it only flags the job (`status="flagged"`) with a plain-English reason for staff review; the farmer's OTP receipt and invoice are still recorded cleanly.
+- **Q: Why do you need a fallback rule?**
+  A: Tractors in rural Madhya Pradesh must never stop billing just because a Python ML container restarted.
+- **Q: Why `IsolationForest` instead of deep learning?**
+  A: Real fleets have thousands of normal jobs and very few labeled fraud examples. `IsolationForest` detects novel fuel/meter outliers with explainable ratios.
+- **Q: Where do the training metrics come from?**
+  A: Seeded synthetic data modeled on realistic Indore tractor ratios (~3.8 L diesel/acre, ~0.75 hr/acre) — clearly documented as synthetic until live hub logs accumulate.

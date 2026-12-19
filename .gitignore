@@ -1,6 +1,38 @@
-﻿node_modules/
-.env
-.venv/
+# Dependencies & builds
+node_modules/
 dist/
-__pycache__/
+build/
+coverage/
+
+# Environment & secrets (NEVER commit real .env files)
+.env
+server/.env
+client/.env
+ml/.env
+chain/.env
+*.pem
+*.key
+
+# Uploads & logs
+uploads/
+server/uploads/
 *.log
+
+# Hardhat
+chain/artifacts/
+chain/cache/
+chain/typechain-types/
+
+# Python / ML
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+ml/artifacts/*.joblib
+ml/data/*.csv
+
+# OS & editor
+.DS_Store
+Thumbs.db
+.vscode/

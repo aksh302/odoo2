@@ -1,63 +1,111 @@
-# Dharti Simple — Minimal Farm Machinery Rental App
+# Dharti OS — Dispute-Proof Farm Machinery Rental & Credit Passport
 
-A small, readable hackathon MVP for **Dharti Agri Rentals, Indore**:
-- **Backend (`server/`)**: Node.js 20+ + Express (plain JS), **no database** (in-memory store in `server/store.js`), Node built-in `crypto` (SHA-256 + ECDSA).
-- **Frontend (`client/`)**: React + Vite (plain JS), single page with 6 tabs, minimal CSS, role dropdown (`Staff`, `Operator`, `Owner`).
-- **Pricing**: Tractor+Rotavator Rs1000/hr, Seed Drill Rs900/ac, Combine Harvester Rs2000/ac, Straw Reaper Rs1200/ac, Small Tools Rs300/day + Rs1000 deposit. **NO GST** on machine hire.
+> **"We turn every hour a tractor runs into proof a bank will trust."**
+> Built for **Dharti Agri Rentals, Indore** (1,200 farmers · 40 villages · 8 tractors · 5 seed drills · 2 combine harvesters · 2 straw reapers · small tools · 10 operators).
+> Machine hire has **NO GST (0%)**.
 
-## Files
-- `server/index.js` — Express server entry (`npm run dev`, port `4000`).
-- `server/store.js` — **Only** file holding arrays/Maps + documented data shapes.
-- `server/seed.js` — Reloads demo data on boot (40 villages, 17 machines, 10 operators, 5 tools, 20 farmers, 20 bookings, 2 signed jobs, 2 EMIs, 1 40% subsidy, 2 parts with 1 low stock).
-- `server/scheduler.js` — Fair queue (oldest first, 10% group discount), Haversine travel time, `hasOverlap()` double-booking check, `100 mm rain`, `Mark broken` re-solve.
-- `server/trust.js` — Canonical JSON, SHA-256 hash chain, ECDSA signing (Node `crypto`), `verifyChain()`.
-- `server/routes.js` — All REST routes (calls only `store.js`, `scheduler.js`, `trust.js`).
-- `server/test/dharti.test.js` — 4 `node:test` checks.
-- `client/src/App.jsx` + `client/src/api.js` + `client/src/components/` (`IntakeTab`, `QueueTab`, `JobsTab`, `ToolsTab`, `FleetTab`, `OwnerTab`).
+## Architecture (Modular Monolith — NO Docker, NO Redis)
+```text
+┌──────────────────────────────────────────────────────────────────────┐
+│  React + Vite + Tailwind PWA (client/)                               │
+│  Web Dashboard + Mobile Operator PWA (IndexedDB offline queue)       │
+│  + Bank Verifier (/verify/passport) + EN/HI Toggle + Dark Mode       │
+└──────────────────────────────┬───────────────────────────────────────┘
+                               │ REST + JWT (OTP 123456 dev)
+┌──────────────────────────────▼───────────────────────────────────────┐
+│  Node 20 Express Modular Monolith (server/src/modules/)              │
+│  auth · farmers · intake · scheduler · jobs · tools · fleet          │
+│  billing · dashboard · passport · audit · events · ml-client · chain │
+│  + Postgres Outbox Worker (server/src/worker.js, no Redis)           │
+└───┬──────────────────────────┬───────────────────────────┬───────────┘
+    │ pg (dharti_app role)     │ HTTP (2s timeout+fallback)│ ethers v6
+┌───▼────────────────────┐ ┌───▼────────────────────┐ ┌────▼──────────┐
+│ PostgreSQL 16          │ │ Python FastAPI ML (ml/)│ │ Hardhat / Amoy│
+│ btree_gist exclusion   │ │ IsolationForest anomaly│ │ JobAnchor.sol │
+│ 30 tables + tenant_id  │ │ GBR rain demand        │ │ PassportReg.  │
+│ audit_log INSERT-only  │ │ (photo CLIP stub TODO) │ │ Merkle roots  │
+└────────────────────────┘ └────────────────────────┘ └───────────────┘
+```
+
+## 6-Scene → Feature Map
+| Scene | Features |
+|-------|----------|
+| 1. Calls before monsoon | Booking form (bigha→acres via `district_conversion`), missed-call draft, voice note stub (Whisper TODO), group/sarpanch booking, Hindi confirmations in `notifications` |
+| 2. After 100 mm rain | Fair queue (oldest + group rate), Open-Meteo rain + cached fallback, `Simulate 100 mm rain`, scheduler catching Postgres `23P01`, Recharts demand forecast, Gantt timeline |
+| 3. Black soil | Operator PWA stepper (start meter → Leaflet polygon acres → photo SHA-256 → diesel → OTP `123456`), IndexedDB offline sync, ML anomaly check, `secp256k1` sign (AES-256-GCM encrypted key), SHA-256 hash chain, 0%-GST invoice |
+| 4. Whitefly | Tool checkout/checkin with condition photos, ₹300/late day, damage deducted from ₹1,000 deposit, live board |
+| 5. Wheat harvest | Engine-hour service alerts, parts reorder flags, `Mark broken` → event worker → re-solve + Hindi SMS, post-harvest straw-reaper offer (Kisan Samman Nidhi / MSP compliance) |
+| 6. Owner & Credit Passport | Machine P&L (diesel + service + EMI), dues by village, operator pay, CSV export, EMI + 40% SMAM subsidy, **Farm Credit Passport** (Bronze/Silver/Gold + QR + bank consent verifier) |
 
 ## Exact Run Commands (Windows PowerShell)
 
-### 1. Install dependencies & run the 4 tests
+### 1. Configure Environment
+```powershell
+Copy-Item server\.env.example server\.env
+Copy-Item client\.env.example client\.env
+# Edit server\.env and set PG_ADMIN_PASSWORD=<your local postgres password>
+```
+
+### 2. Install, Migrate & Seed (both `dharti` and `dharti_test`)
 ```powershell
 cd server
 npm.cmd install
+npm.cmd run db:migrate
+npm.cmd run db:seed
+npm.cmd run db:migrate:test
+npm.cmd run db:seed:test
+cd ..
+
+cd client
+npm.cmd install
+cd ..
+```
+
+### 3. Run All Tests
+```powershell
+# Node API + Postgres 23P01 + RBAC + hash chain tests (against dharti_test)
+cd server
 npm.cmd test
+cd ..
 
-cd ..\client
-npm.cmd install
+# Solidity contracts (JobAnchor.sol + PassportRegistry.sol)
+cd chain
+npm.cmd test
+cd ..
+
+# Python FastAPI ML tests (requires Python 3.11 + venv in ml\.venv)
+cd ml
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+python train.py
+pytest -v
+cd ..
 ```
 
-### 2. Start Backend (Terminal 1)
+### 4. Start Everything (One Command)
 ```powershell
-cd server
-npm.cmd run dev
+powershell -ExecutionPolicy Bypass -File scripts\dev.ps1
 ```
-Runs at `http://localhost:4000` (health check: `http://localhost:4000/health`).
+Opens Hardhat node + deploys contracts, starts ML service (if `ml\.venv` exists), API + worker (`http://localhost:4000`), and React PWA (`http://localhost:5173`).
 
-### 3. Start Frontend (Terminal 2)
+## Tamper Demo (Turn Audit Verification RED)
+1. Open `http://localhost:5173/verify` and click **Verify Audit Chain** → **GREEN**.
+2. In PowerShell, tamper a row as the `postgres` superuser (note: `dharti_app` is blocked with error `42501`):
 ```powershell
-cd client
-npm.cmd run dev
+& "C:\Program Files\PostgreSQL\16\bin\psql.exe" -U postgres -d dharti -c "UPDATE audit_log SET actor='TAMPERED_DEMO' WHERE id = (SELECT max(id) FROM audit_log);"
 ```
-Open `http://localhost:5173`. (API URL comes from `client\.env`: `VITE_API_URL=http://localhost:4000`.)
+3. Click **Verify Audit Chain** again → flashes **RED** showing the exact tampered row ID.
 
-### 4. Production build check (optional)
-```powershell
-cd client
-npm.cmd run build
-```
+## 4-Minute Hackathon Demo Script
+1. **0:00 — Login & Dashboard**: Click **Owner** quick-role (OTP `123456`). Show KPI cards, income-vs-cost bar chart, live Indore rain card, and EN/HI + Dark mode toggles.
+2. **0:45 — Calls Before Monsoon → Rain 100 mm**: Open **Bookings & Queue**, upload a dummy voice note (stub transcript → draft booking), check **Notifications** chat bubble in Hindi. Click **Simulate 100 mm Rain** → watch `rain_hold` release and Gantt **Scheduler** fill cleanly.
+3. **1:30 — Operator PWA (Offline Ready)**: Open **Operator PWA**, start a job, tap a demo polygon on Leaflet, enter high diesel (`30 L`), OTP `123456`, close → ML anomaly flag appears immediately (`diesel ...x expected`).
+4. **2:30 — Tamper Proof & RED Alert**: Open **Audit & Verify** → **GREEN**. Run the `psql` tamper `UPDATE` above → **RED**! Click **Batch Merkle Root** to show `merkletreejs` anchoring.
+5. **3:20 — Farm Credit Passport**: Open **Credit Passport**, toggle **Share with bank (Farmer Consent)** ON, click **Issue Signed Credential**, then open **Bank View** (`/verify/passport`) → **VERIFIED GREEN**! Toggle consent OFF → **Access Blocked**.
 
-## 6-Step Live Demo Script (All Scenes)
-1. **INTAKE (Calls before monsoon)**: Pick a returning farmer (saved acres autofill), switch **Bigha → Acres** (uses district factor `0.62`), click **Create Booking** to show the Hindi confirmation. Then click **Simulate missed call** to create a draft booking, or check **Group booking** to add multiple farmers together.
-2. **QUEUE (After 100 mm rain)**: Show the fair queue ordered oldest-first (with `*` 10% group discount). Click **Assign** (greedy travel-time + no double-booking), then click **100 mm rain** to release `rain_hold` bookings and re-assign.
-3. **JOBS (Black soil + Trust chain)**: Click **Start**, then **Close** a job with high diesel (e.g. `30 L` on `2 acres`), select a photo file, tick **Farmer confirmed**, enter OTP `123456`, click **Close & Sign Job** → shows **anomaly flag** (`diesel ...x expected`) and 0%-GST bill. Click **Verify chain** (**GREEN**). Click **Tamper (dev)** on a closed job, then click **Verify chain** again → turns **RED** showing the exact tampered job ID!
-4. **TOOLS (Whitefly)**: Checkout a sprayer to a farmer (`Rs1000` deposit held). Check it back in as **damaged** with a damage charge (e.g. `200`) to see the automatic `Rs300`/late-day math and remaining deposit refund (`Rs800`).
-5. **FLEET (Wheat harvest)**: Point out `TR-1` flagged **Service due** and `Tractor Oil Filter` flagged **Low stock**. Click **Mark broken** on an assigned machine → un-assigns upcoming jobs, re-runs the queue, and displays the **Hindi notice** listing waiting farmers notified. Closing any combine harvester job also auto-creates a pending `straw_reaper` booking!
-6. **OWNER (After harvest)**: Show income per machine, idle machines, dues by village, operator pay (`hours × Rs150`), EMI + **40% harvester subsidy**, per-farmer bills (**no GST**), and record a `cash`/`upi`/`deferred` payment.
-
-## How to Swap `server/store.js` for PostgreSQL Later
-Routes in `server/routes.js`, `server/scheduler.js`, and `server/trust.js` **never** touch any arrays directly — they only call functions exported by `server/store.js`. To move to PostgreSQL:
-1. Keep the exact same exported function names and return shapes in `server/store.js` (e.g., `getBookings()`, `addBooking()`, `updateMachine()`, `addJob()`, `updateInvoice()`).
-2. Make those functions `async` and replace the array reads/pushes with SQL queries (`pg` pool or Prisma/Drizzle).
-3. Add `await` in `routes.js` and `scheduler.js` where store functions are called.
-4. Keep the same `data shapes` documented at the top of `store.js` as your table columns — and add a PostgreSQL `EXCLUDE USING gist` constraint on `assignments (machine_id, tstzrange)` and `(operator_id, tstzrange)` to enforce `hasOverlap()` atomically inside the DB.
+## Prototype vs Production (Honest Breakdown)
+- **Real & working**: PostgreSQL 16 schema + `btree_gist` `23P01` exclusion constraints, `dharti_app` INSERT-only `audit_log`, AES-256-GCM encrypted per-operator `secp256k1` keys, SHA-256 hash chain, OTP-bound HMAC, JWT/RBAC, Zod validation, Helmet/CORS/rate-limit, Postgres outbox event worker, `ethers` v6 + `merkletreejs` + Hardhat contracts, IndexedDB offline job-close queue, EN/HI i18n, light/dark design system.
+- **Mocked / Stubbed**: WhatsApp/SMS/IVR delivery (stored in `notifications` table), Whisper voice transcription (`POST /intake/voice` stub), CLIP photo verification (`POST /predict/photo` stub), dev OTP (`123456`), satellite imagery.
+- **Synthetic**: ML training data in `ml/train.py` (seeded Indore ratios with injected diesel/meter fraud cases).
+- **Moved to `legacy/`**: Earlier FastAPI (`legacy/api/`), initial PWA (`legacy/pwa/`), Docker compose (`legacy/deploy/`).
